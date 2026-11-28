@@ -43,3 +43,56 @@ jobs:
         uses: SonarSource/sonarqube-scan-action@v6
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+
+  sca-container:
+    name: SCA y contenedor - Trivy
+    runs-on: ubuntu-latest
+    needs: build
+    env:
+      TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.69.3
+    steps:
+      - name: Checkout del código
+        uses: actions/checkout@v4
+
+      - name: Descargar imagen construida
+        uses: actions/download-artifact@v4
+        with:
+          name: docker-image
+
+      - name: Cargar imagen en Docker
+        run: docker load -i image.tar
+
+      - name: Reporte SARIF de dependencias
+        run: |
+          docker run --rm -v "$PWD:/work" $TRIVY_IMAGE \
+            fs --scanners vuln --format sarif \
+            --output /work/trivy-deps.sarif /work/app
+
+      - name: Reporte SARIF de la imagen
+        run: |
+          docker run --rm -v "$PWD:/work" \
+            -v /var/run/docker.sock:/var/run/docker.sock $TRIVY_IMAGE \
+            image --format sarif \
+            --output /work/trivy-image.sarif devsecops-app:${{ github.sha }}
+
+      - name: Subir reportes como evidencia
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-reports
+          path: |
+            trivy-deps.sarif
+            trivy-image.sarif
+
+      - name: Puerta de seguridad - dependencias
+        run: |
+          docker run --rm -v "$PWD:/work" $TRIVY_IMAGE \
+            fs --scanners vuln --severity HIGH,CRITICAL \
+            --exit-code 1 /work/app
+
+      - name: Puerta de seguridad - imagen
+        if: always()
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock $TRIVY_IMAGE \
+            image --severity HIGH,CRITICAL \
+            --exit-code 1 devsecops-app:${{ github.sha }}
